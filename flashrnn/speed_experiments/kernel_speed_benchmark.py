@@ -450,6 +450,7 @@ def paperplot_experiments():
             # "lstm--vanilla_fwbw++fw",
             # "lstm--triton_fused++fw",
             "lstm--cuda_fused++fw",
+            "lstm--cuda_fused_custom++fw",
             "lstm--cuda++fw",
             # fwbw
             # "lstm--vanilla_fwbw++fwbw",

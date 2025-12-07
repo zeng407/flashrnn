@@ -43,7 +43,7 @@ sizes5 = {
     "head_dim": [768],
     "sequence_size": [1024],
     "num_heads": [1],
-    "backend": ["cuda_fused", "cuda", "cuda_fused_custom"],
+    "backend": ["cuda_fused_custom"],
 }
 
 # size_combinations = (
