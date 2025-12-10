@@ -111,7 +111,7 @@ def create_head_dimension_configs(
         triton.testing.Benchmark(
             x_names=["DH", "NH"],
             # x_vals=[(16, 48), (32, 24), (64, 12), (128, 6), (256, 3), (768, 1)],
-            x_vals=[(768, 1)],
+            x_vals=[(16,48),(64,12),(768, 1)],
             line_arg="provider",
             line_vals=kernels_to_benchmark,
             line_names=kernels_to_benchmark,
@@ -448,7 +448,7 @@ def paperplot_experiments():
             # fw
             "lstm--vanilla++fw",
             # "lstm--vanilla_fwbw++fw",
-            # "lstm--triton_fused++fw",
+            "lstm--triton_fused++fw",
             "lstm--cuda_fused++fw",
             "lstm--cuda_fused_custom++fw",
             "lstm--cuda++fw",
@@ -460,24 +460,24 @@ def paperplot_experiments():
             # "lstm--cuda++fwbw",
             # ## slstm
             # # fw
-            # "slstm--vanilla++fw",
-            # "slstm--vanilla_fwbw++fw",
-            # "slstm--triton_fused++fw",
-            # "slstm--cuda_fused++fw",
-            # "slstm--cuda++fw",
-            # # fwbw
-            # "slstm--vanilla_fwbw++fwbw",
-            # "slstm--triton_fused++fwbw",
-            # "slstm--cuda_fused++fwbw",
-            # "slstm--cuda++fwbw",
-            # ## baselines
+            "slstm--vanilla++fw",
+            # # "slstm--vanilla_fwbw++fw",
+            "slstm--triton_fused++fw",
+            "slstm--cuda_fused++fw",
+            "slstm--cuda++fw",
+            # # # fwbw
+            # # "slstm--vanilla_fwbw++fwbw",
+            # # "slstm--triton_fused++fwbw",
+            # # "slstm--cuda_fused++fwbw",
+            # # "slstm--cuda++fwbw",
+            # # ## baselines
             # "nn.LSTM--pytorch-bfloat16++fw",
             # "nn.LSTM--pytorch-bfloat16++fwbw",
-            # "nn.LSTM--pytorch-float32++fw",
-            # "nn.LSTM--pytorch-float32++fwbw",
+            "nn.LSTM--pytorch-float32++fw",
+            # # "nn.LSTM--pytorch-float32++fwbw",
             # "nn.LSTM--pytorch-float16++fw",
-            # "nn.LSTM--pytorch-float16++fwbw",
-            # "haste.LSTM--pytorch-float32++fw",
+            # # "nn.LSTM--pytorch-float16++fwbw",
+            "haste.LSTM--pytorch-float32++fw",
             # "haste.LSTM--pytorch-float32++fwbw",
             # "attention_causal--fa2++fw",
             # "attention_causal--fa2++fwbw",
