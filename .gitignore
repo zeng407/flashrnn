@@ -1,1 +1,5 @@
-outputs_speed_exps*
+build/
+dist/
+*.egg-info/
+*.so
+*.o
