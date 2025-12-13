@@ -39,7 +39,7 @@ sizes4 = {
 }
 
 sizes5 = {
-    "batch_size": [1],
+    "batch_size": [16],
     "head_dim": [1024],
     "sequence_size": [768],
     "num_heads": [1],

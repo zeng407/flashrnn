@@ -43,7 +43,7 @@
 #define MAX(a, b) (((a) > (b)) ? (a) : (b))    // 取最大值
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))    // 取最小值
 
-#define DEBUG  // 啟用調試輸出
+// #define DEBUG  // 啟用調試輸出
 
 namespace {
 
@@ -137,6 +137,15 @@ using namespace nvcuda;
 
 #endif
 
+#undef FLASHRNN_FORWARD_WARP_RECURRENT_CACHED_HIDDEN
+#define FLASHRNN_FORWARD_WARP_RECURRENT_CACHED_HIDDEN 0
+#undef FLASHRNN_FORWARD_SHARED_MEMORY_PADDING
+#define FLASHRNN_FORWARD_SHARED_MEMORY_PADDING 0
+
+#undef FLASHRNN_FORWARD_WARP_TILING_COUNT_HIDDEN
+#define FLASHRNN_FORWARD_WARP_TILING_COUNT_HIDDEN 2
+#undef FLASHRNN_FORWARD_WARP_TILING_DIM_HIDDEN
+#define FLASHRNN_FORWARD_WARP_TILING_DIM_HIDDEN 8
 #define FRTCH FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_HIDDEN
 #define FRTCG FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_GATE
 #define FBTCB FLASHRNN_FORWARD_BLOCK_TILING_COUNT_BATCH
@@ -283,22 +292,14 @@ __global__ void __launch_bounds__(_FUSED_KERNEL_MAX_THREADS,
   // ============================================================================
   
   // 計算需要放在 shared memory 的 R 矩陣部分大小
-  // 如果 warp 能用 register cache 存下所有 hidden tile，就不需要 shared memory
-  int head_dim_per_block_shared =
-      ((int)(head_dim / FRTCH) - (int)(FWTDH * FWTCH * FWRCH));
-  if (head_dim_per_block_shared < 0) {
-    head_dim_per_block_shared = 0;  // 全部用 register cache
-  }
+  int head_dim_per_block_shared = (int)(head_dim / FRTCH);
   
   // mmul_buffer: 存放矩陣乘法中間結果的 buffer
   // 位置在 R_shared 之後，並加上 padding 避免 bank conflict
   ACC_DTYPE *mmul_buffer =
       (ACC_DTYPE *)(((FLASHRNN_DTYPE_R *)(sbuf)) +
-                    (head_dim_per_block_shared + FSMP) *
+                    (head_dim_per_block_shared) *
                         (FLASHRNN_NUM_GATES_R * head_dim / FRTCG));
-  if (head_dim_per_block_shared == 0) {
-    mmul_buffer = (ACC_DTYPE *)sbuf;  // 沒有 R_shared，直接從頭開始
-  }
 
   // ==========================================================================
   // Thread 索引與迭代次數計算
@@ -345,54 +346,23 @@ __global__ void __launch_bounds__(_FUSED_KERNEL_MAX_THREADS,
     cg::grid_group gr = cg::this_grid();
 #endif
 
-#if (FLASHRNN_FORWARD_WARP_RECURRENT_CACHED_HIDDEN > 0)
-    nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, FWTDB, FWTDG, FWTDH,
-                           MAT_DTYPE, nvcuda::wmma::col_major>
-        b_frag_cache[FWLCG][FWRCH];
-
-    // ========================================================================
-    // 載入 R 矩陣到 Register Cache (WMMA fragments)
-    // ========================================================================
-    // 如果 FWRCH > 0，將部分 R 矩陣載入到 WMMA fragment 暫存器中
-    // 這樣可以減少後續時間步中重複從 shared/global memory 讀取
-    if (FWRCH > 0) {
-#pragma unroll
-      for (uint wlcg_idx = 0; wlcg_idx < FWLCG; wlcg_idx++) {
-        for (uint wrch_idx = 0; wrch_idx < FWRCH; wrch_idx++) {
-          // 計算當前 tile 在 R 矩陣中的偏移量
-          uint R_offset =
-              FLASHRNN_NUM_GATES_R * multihead_idx * head_dim +
-              (blockIdx.x * FLASHRNN_NUM_GATES_R * head_dim / FRTCG +
-               gate_warp_local_idx + wlcg_idx * FWTDG) *
-                  head_dim +
-              hidden_block_idx * (head_dim / FRTCH) +
-              wtch_idx * (head_dim / FRTCH / FWTCH) + wrch_idx * FWTDH;
-          // 使用 WMMA API 載入 16x16 的矩陣 tile
-          nvcuda::wmma::load_matrix_sync(b_frag_cache[wlcg_idx][wrch_idx],
-                                         R + R_offset, head_dim);
-        }
-      }
-    }
-#endif
     // ========================================================================
     // 將 R 矩陣載入 Shared Memory（未被 register cache 的部分）
     // ========================================================================
-    uint local_hidden_offset = FWRCH * FWTDH;  // register cached 部分的偏移
+    uint local_hidden_offset = 0;  // register cached 部分的偏移
     uint local_hidden_warp_dim = head_dim / FRTCH / FWTCH;  // 每個 warp 處理的 hidden dim
     
     if (head_dim_per_block_shared > 0) {
-#ifdef DEBUG
-      if ((threadIdx.x == 0) && (blockIdx.x == 0)) {
-        printf("Assigning R, head_dim_block_shared: %d, local_hidden_offset: "
-               "%d, local_hidden_warp_dim: %d\n",
-               head_dim_per_block_shared, local_hidden_offset,
-               local_hidden_warp_dim);
-      }
-#endif
+// #ifdef DEBUG
+//       if ((threadIdx.x == 0) && (blockIdx.x == 0)) {
+//         printf("Assigning R, head_dim_block_shared: %d, local_hidden_offset: "
+//                "%d, local_hidden_warp_dim: %d\n",
+//                head_dim_per_block_shared, local_hidden_offset,
+//                local_hidden_warp_dim);
+//       }
+// #endif
       // 所有 thread 協作載入 R 矩陣到 shared memory
-#pragma unroll
-      for (uint j = 0; j < (head_dim_per_block_shared)*FLASHRNN_NUM_GATES_R *
-                               head_dim / FRTCG;
+      for (uint j = 0; j < (head_dim_per_block_shared) * FLASHRNN_NUM_GATES_R * head_dim / FRTCG;
            j += blockDim.y * blockDim.x) {
         // 計算當前 thread 處理的線性索引
         uint local_linear_idx = (j + threadIdx.y * blockDim.x + threadIdx.x);
@@ -420,7 +390,7 @@ __global__ void __launch_bounds__(_FUSED_KERNEL_MAX_THREADS,
 
         // 從全域記憶體複製到 shared memory（加上 padding）
         if (local_gate_idx < FLASHRNN_NUM_GATES_R * head_dim / FRTCG) {
-          ((R_shared + local_gate_idx * (head_dim_per_block_shared + FSMP) +
+          ((R_shared + local_gate_idx * (head_dim_per_block_shared) +
             local_hidden_idx))[0] = ((R + global_idx))[0];
         }
       }
@@ -430,8 +400,7 @@ __global__ void __launch_bounds__(_FUSED_KERNEL_MAX_THREADS,
     // 計算 overthreading 索引（用於處理 thread 數超過所需的情況）
     // ========================================================================
     const uint overthreading_idx = threadIdx.x / (head_dim / FRTCG / FWLCG);
-    const uint overthreading_count = MAX(
-        1, blockDim.x / (head_dim / FRTCG / FWLCG));
+    const uint overthreading_count = MAX(1, blockDim.x / (head_dim / FRTCG / FWLCG));
     // overthreading_count = FLASHRNN_NUM_GATES_R * FWTCH * warpSize / FWTDG
     
     // ========================================================================
@@ -468,27 +437,6 @@ __global__ void __launch_bounds__(_FUSED_KERNEL_MAX_THREADS,
 
     // 同步確保所有 thread 都完成 shared memory 的載入
     __syncthreads();
-
-    // ========================================================================
-    // WMMA Fragment 宣告（用於 Tensor Core 矩陣運算）
-    // ========================================================================
-    // a_frag: 存放 states/hidden (h_{t-1}) 的 fragment [FWTDB x FWTDH]
-    // 使用 row_major 排列
-    nvcuda::wmma::fragment<nvcuda::wmma::matrix_a, FWTDB, FWTDG, FWTDH,
-                           MAT_DTYPE, nvcuda::wmma::row_major>
-        a_frag;
-    
-    // b_frag: 存放 R 矩陣的 fragment [FWTDH x FWTDG]
-    // 使用 col_major 排列以配合矩陣乘法
-    nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, FWTDB, FWTDG, FWTDH,
-                           MAT_DTYPE, nvcuda::wmma::col_major>
-        b_frag;
-
-    // c_frag: 累加器 fragment，存放矩陣乘法結果 [FWTDB x FWTDG]
-    // 針對每個 batch loop 需要獨立的累加器
-    nvcuda::wmma::fragment<nvcuda::wmma::accumulator, FWTDB, FWTDG, FWTDH,
-                           ACC_DTYPE>
-        c_frag[FWLCB];
 
     // ========================================================================
     // 主迴圈: 遍歷所有 batch iterations
@@ -557,98 +505,35 @@ __global__ void __launch_bounds__(_FUSED_KERNEL_MAX_THREADS,
 
           if (gate_warp_local_idx + wlcg_idx * FWTDG <
               FLASHRNN_NUM_GATES_R * head_dim / FRTCG) {
-            // ============================================================
-            // 矩陣乘法: 計算 h(t-1) * R 的貢獻
-            // ============================================================
-            
-            // 初始化 WMMA accumulator fragments 為 0
-#pragma unroll
-            for (uint local_batch_idx = 0; local_batch_idx < FWLCB;
-                 local_batch_idx++) {
-              nvcuda::wmma::fill_fragment(c_frag[local_batch_idx], 0.0f);
-            }
-            
-            // 累加矩陣乘法結果
-#if FLASHRNN_FORWARD_WARP_RECURRENT_CACHED_HIDDEN > 0
-            // ========================================================
-            // 使用 Register Cache 的 R 矩陣進行快速矩陣乘法
-            // ========================================================
-            for (uint wrch_idx = 0; wrch_idx < FWRCH; wrch_idx++) {
-              uint midx =
-                  wrch_idx * FWTDH + wtch_idx * (head_dim / FRTCH / FWTCH);
-              
-              for (uint local_batch_idx = 0; local_batch_idx < FWLCB;
-                   local_batch_idx++) {
-                // 載入 states (h(t-1)) 到 WMMA fragment a_frag
-                nvcuda::wmma::load_matrix_sync(
-                    a_frag,
-                    states + local_batch_idx * FWTDB * FLASHRNN_HIDDEN_SIZE +
-                        multihead_idx + state_offset_loc + midx,
-                    FLASHRNN_HIDDEN_SIZE);
+              // ============================================================
+              // 矩陣乘法: 計算 h(t-1) * R 的貢獻
+              // ============================================================
+              int R_offset = (gate_warp_local_idx + wlcg_idx * FWTDG) * head_dim_per_block_shared;
+              // 遍歷 hidden tile
+              for (uint midx = wtch_idx * (head_dim / FRTCH / FWTCH);
+                  midx < (wtch_idx + 1) * (head_dim / FRTCH / FWTCH);
+                  midx += FWTDH) {
+                  uint R_idx = R_offset + midx;
+                  const ACC_DTYPE* B = R_shared + R_idx;
 
-                // 執行 WMMA 矩陣乘法累加: C = A * B_cache + C
-                // A = h(t-1), B = R (從 register cache), C = 累加結果
-                nvcuda::wmma::mma_sync(c_frag[local_batch_idx], a_frag,
-                                       b_frag_cache[wlcg_idx][wrch_idx],
-                                       c_frag[local_batch_idx]);
+                  // 對每個 batch tile 執行矩陣乘法
+                  for (uint lb = 0; lb < FWLCB; lb++) {
+                      const ACC_DTYPE* A = states + lb * FWTDB * FLASHRNN_HIDDEN_SIZE + multihead_idx + state_offset_loc + midx;
+
+                      for (int m = 0; m < FWTDB; m++) {
+                          for (int n = 0; n < FWTDG; n++) {
+                              ACC_DTYPE sum = 0;
+                              for (int k = 0; k < FWTDH; k++) {
+                                  sum += A[m * FLASHRNN_HIDDEN_SIZE + k] * B[k + n * head_dim_per_block_shared];
+                              }
+                              mmul_buffer[
+                              ((wtch_idx * (blockDim.y * FWTDB * FWLCB) + block_batch_idx + lb * FWTDB + m) *
+                              (FLASHRNN_NUM_GATES_R * head_dim / FRTCG)) +
+                              (gate_warp_local_idx + wlcg_idx * FWTDG + n)] = sum;
+                          }
+                      }
+                  }
               }
-            }
-#endif
-            // ========================================================
-            // 使用 Shared Memory 的 R 矩陣進行矩陣乘法
-            // ========================================================
-            // 處理未被 register cache 的 hidden 維度部分
-            uint R_offset = (gate_warp_local_idx + wlcg_idx * FWTDG) *
-                            (head_dim_per_block_shared + FSMP);
-            
-            // 遍歷當前 warp 負責的 hidden tile（跳過已快取的部分）
-            for (uint midx =
-                     wtch_idx * (head_dim / FRTCH / FWTCH) + FWRCH * FWTDH;
-                 midx < (wtch_idx + 1) * (head_dim / FRTCH / FWTCH);
-                 midx += FWTDH) {
-              // 計算在 shared memory 中的索引（考慮 padding）
-              uint R_idx =
-                  R_offset +
-                  (midx -
-                   (wtch_idx * (head_dim / FRTCH / FWTCH) + FWRCH * FWTDH)) +
-                  wtch_idx * (head_dim / FRTCH / FWTCH - FWRCH * FWTDH);
-
-              // 從 shared memory 載入 R 矩陣 fragment
-              nvcuda::wmma::load_matrix_sync(
-                  b_frag, R_shared + R_idx, (head_dim_per_block_shared + FSMP));
-              
-              // 對每個 batch tile 執行矩陣乘法
-              for (uint local_batch_idx = 0; local_batch_idx < FWLCB;
-                   local_batch_idx++) {
-                // 載入 states (h_{t-1}) fragment
-                nvcuda::wmma::load_matrix_sync(
-                    a_frag,
-                    states + local_batch_idx * FWTDB * FLASHRNN_HIDDEN_SIZE +
-                        multihead_idx + state_offset_loc + midx,
-                    FLASHRNN_HIDDEN_SIZE);
-
-                // 執行 WMMA 矩陣乘法累加
-                nvcuda::wmma::mma_sync(c_frag[local_batch_idx], a_frag, b_frag,
-                                       c_frag[local_batch_idx]);
-              }
-            }
-
-            // ========================================================
-            // 將 WMMA 結果寫回 shared memory buffer
-            // ========================================================
-            for (uint local_batch_idx = 0; local_batch_idx < FWLCB;
-                 local_batch_idx++) {
-              // 計算寫入位置（考慮 warp tiling 與 padding）
-              nvcuda::wmma::store_matrix_sync(
-                  mmul_buffer +
-                      (wtch_idx * (blockDim.y * FWTDB * FWLCB) +
-                       block_batch_idx + local_batch_idx * FWTDB) *
-                          (FLASHRNN_NUM_GATES_R * head_dim / FRTCG + FSMP) +
-                      gate_warp_local_idx + wlcg_idx * FWTDG,
-                  c_frag[local_batch_idx],
-                  (FLASHRNN_NUM_GATES_R * head_dim / FRTCG + FSMP),
-                  nvcuda::wmma::mem_row_major);
-            }
           }
 
           // ==============================================================
@@ -674,19 +559,15 @@ __global__ void __launch_bounds__(_FUSED_KERNEL_MAX_THREADS,
                    local_wtch_idx++) {
                 // mmul_buffer[batch, gate] += mmul_buffer[batch + tile_offset, gate]
                 mmul_buffer[(local_batch_idx + block_batch_idx) *
-                                (FLASHRNN_NUM_GATES_R * head_dim / FRTCG +
-                                 FSMP) +
+                                (FLASHRNN_NUM_GATES_R * head_dim / FRTCG) +
                             gate_blocklevel_idx + wlcg_idx * FWTDG] =
                     add_g(mmul_buffer[(local_batch_idx + block_batch_idx) *
-                                          (FLASHRNN_NUM_GATES_R * head_dim /
-                                               FRTCG +
-                                           FSMP) +
+                                          (FLASHRNN_NUM_GATES_R * head_dim / FRTCG) +
                                       gate_blocklevel_idx + wlcg_idx * FWTDG],
                           mmul_buffer
                               [(local_batch_idx + block_batch_idx +
                                 local_wtch_idx * blockDim.y * FWTDB * FWLCB) *
-                                   (FLASHRNN_NUM_GATES_R * head_dim / FRTCG +
-                                    FSMP) +
+                                   (FLASHRNN_NUM_GATES_R * head_dim / FRTCG) +
                                gate_blocklevel_idx + wlcg_idx * FWTDG]);
               }
             }
@@ -720,7 +601,6 @@ __global__ void __launch_bounds__(_FUSED_KERNEL_MAX_THREADS,
             blockDim.x / ((FLASHRNN_NUM_GATES_R * head_dim) / FRTCG / FWLCG);
 
         // 將 block-level 的矩陣乘法結果寫入 global gate_buffer
-#pragma unroll
         for (uint local_it = 0;
              local_it <
              CEIL_DIV(FWLCB * FWTDB * FWTDG * FWLCG, FWTCH * WARP_SIZE);
@@ -744,7 +624,7 @@ __global__ void __launch_bounds__(_FUSED_KERNEL_MAX_THREADS,
                          wlcg_idx * FWTDG + gate_idx)] =
                 ((mmul_buffer +
                   (block_batch_idx + local_batch_idx) *
-                      (FLASHRNN_NUM_GATES_R * head_dim / FRTCG + FSMP) +
+                      (FLASHRNN_NUM_GATES_R * head_dim / FRTCG) +
                   wlcg_idx * FWTDG + gate_blocklevel_idx))[0];
           }
         }
@@ -764,7 +644,6 @@ __global__ void __launch_bounds__(_FUSED_KERNEL_MAX_THREADS,
         // Pointwise 運算階段
         // ==================================================================
         // 遍歷所有 tile，執行 RNN cell 的非線性運算
-#pragma unroll
         for (uint local_it = 0;
              local_it <
              CEIL_DIV(FWLCB * FWTDB * FWTDG * FWLCG,
@@ -794,19 +673,17 @@ __global__ void __launch_bounds__(_FUSED_KERNEL_MAX_THREADS,
             // ========================================================
             // 累加 recurrent 貢獻: R*h(t-1)
             // ========================================================
-#pragma unroll
             for (uint gidx = 0; gidx < FLASHRNN_NUM_GATES_R; gidx++) {
               // 從 mmul_buffer 讀取當前 gate 的矩陣乘法結果
               float acc = type2float(
                   *(mmul_buffer +
                     (block_batch_idx + local_batch_idx) *
-                        (FLASHRNN_NUM_GATES_R * head_dim / FRTCG + FSMP) +
+                        (FLASHRNN_NUM_GATES_R * head_dim / FRTCG) +
                     gidx + FLASHRNN_NUM_GATES_R * local_state_idx));
               // ==========================================================
               // 跨 hidden block 累加 recurrent 貢獻
               // ==========================================================
               // 當 FRTCH > 1 時，需要從 gate_buffer 累加其他 block 的結果
-#pragma unroll
               for (uint acc_idx = 1; acc_idx < FRTCH; acc_idx++) {
                 const uint int_acc_idx = (hidden_block_idx + acc_idx) % FRTCH;
                 // 從 gate_buffer 讀取其他 hidden block 的貢獻並累加
@@ -1069,12 +946,13 @@ int ForwardPass::Run(
     fprintf(stderr,
             "The specified forward RECURRENT_TILING_COUNT_GATE should be: %d\n",
             recurrent_tiling_count_gate);
-    fprintf(stderr, "Values: RTCG: %d, RTCH: %d, WTCG: %d, BCB: %d, WTCH: %d\n",
+    fprintf(stderr, "Values: FRTCG: %d, FRTCH: %d, FWLCG: %d, FBTCB: %d, FWTCH: %d, FWTDH: %d\n",
             FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_GATE,
             FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_HIDDEN,
             FLASHRNN_FORWARD_WARP_LOOPING_COUNT_GATE,
             FLASHRNN_FORWARD_BLOCK_TILING_COUNT_BATCH,
-            FLASHRNN_FORWARD_WARP_TILING_COUNT_HIDDEN);
+            FLASHRNN_FORWARD_WARP_TILING_COUNT_HIDDEN,
+            FLASHRNN_FORWARD_WARP_TILING_DIM_HIDDEN);
     return 1;
   }
 
@@ -1094,29 +972,80 @@ int ForwardPass::Run(
   // Recurrent matrix tile and matmul gate buffer, 2 for float32 of mmul
   // buffer shared memory size is in bytes!, this is why the sizeof is needed
 
-  int head_dim_per_block =
-      (head_dim / FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_HIDDEN -
-       (FLASHRNN_FORWARD_WARP_TILING_COUNT_HIDDEN *
-        FLASHRNN_FORWARD_WARP_TILING_DIM_HIDDEN *
-        FLASHRNN_FORWARD_WARP_RECURRENT_CACHED_HIDDEN));
+  int head_dim_per_block = (head_dim / FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_HIDDEN);
   const uint sharedMemorySizeR =
       (head_dim_per_block > 0)
           ? sizeof(DTYPE) * FLASHRNN_NUM_GATES_R * head_dim /
-                recurrent_tiling_count_gate *
-                (head_dim_per_block + FLASHRNN_FORWARD_SHARED_MEMORY_PADDING)
+                recurrent_tiling_count_gate * head_dim_per_block
           : 0;
   const uint sharedMemorySizeMatmul =
       sizeof(ACC_DTYPE) * FLASHRNN_FORWARD_WARP_TILING_DIM_BATCH *
       FLASHRNN_FORWARD_WARP_LOOPING_COUNT_BATCH *
       FLASHRNN_FORWARD_WARP_TILING_COUNT_BATCH *
       FLASHRNN_FORWARD_WARP_TILING_COUNT_HIDDEN *
-      (FLASHRNN_NUM_GATES_R * head_dim / recurrent_tiling_count_gate +
-       FLASHRNN_FORWARD_SHARED_MEMORY_PADDING);
+      (FLASHRNN_NUM_GATES_R * head_dim / recurrent_tiling_count_gate);
   const uint sharedMemorySize = sharedMemorySizeR + sharedMemorySizeMatmul;
-
 #ifdef DEBUG
-  printf("Shared Memory Size: %d (= %d (= %d * %d) + "
-         "%d))\n",
+    printf("===== FlashRNN Tiling Configuration =====\n");
+
+    printf("FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_HIDDEN = %d\n",
+           FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_HIDDEN);
+
+    printf("FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_GATE = %d\n",
+           FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_GATE);
+
+    printf("FLASHRNN_FORWARD_BLOCK_TILING_COUNT_BATCH = %d\n",
+           FLASHRNN_FORWARD_BLOCK_TILING_COUNT_BATCH);
+
+    printf("FLASHRNN_FORWARD_WARP_TILING_COUNT_BATCH = %d\n",
+           FLASHRNN_FORWARD_WARP_TILING_COUNT_BATCH);
+
+    printf("FLASHRNN_FORWARD_WARP_LOOPING_COUNT_BATCH = %d\n",
+           FLASHRNN_FORWARD_WARP_LOOPING_COUNT_BATCH);
+
+    printf("FLASHRNN_FORWARD_WARP_LOOPING_COUNT_GATE = %d\n",
+           FLASHRNN_FORWARD_WARP_LOOPING_COUNT_GATE);
+
+    printf("FLASHRNN_FORWARD_WARP_TILING_COUNT_HIDDEN = %d\n",
+           FLASHRNN_FORWARD_WARP_TILING_COUNT_HIDDEN);
+
+    printf("FLASHRNN_FORWARD_WARP_RECURRENT_CACHED_HIDDEN = %d\n",
+           FLASHRNN_FORWARD_WARP_RECURRENT_CACHED_HIDDEN);
+
+    printf("FLASHRNN_FORWARD_MULTIHEAD_TILING_COUNT = %d\n",
+           FLASHRNN_FORWARD_MULTIHEAD_TILING_COUNT);
+
+    printf("FLASHRNN_FORWARD_SHARED_MEMORY_PADDING = %d\n",
+           FLASHRNN_FORWARD_SHARED_MEMORY_PADDING);
+
+    printf("FLASHRNN_HIDDEN_SIZE = %d\n",
+           FLASHRNN_HIDDEN_SIZE);
+
+    printf("FLASHRNN_NUM_HEADS = %d\n",
+           FLASHRNN_NUM_HEADS);
+
+    printf("FLASHRNN_FORWARD_WARP_TILING_DIM_BATCH = %d\n",
+           FLASHRNN_FORWARD_WARP_TILING_DIM_BATCH);
+
+    printf("FLASHRNN_FORWARD_WARP_TILING_DIM_GATE = %d\n",
+           FLASHRNN_FORWARD_WARP_TILING_DIM_GATE);
+
+    printf("min = %d\n",
+           FLASHRNN_NUM_GATES_R * head_dim / FLASHRNN_FORWARD_WARP_TILING_DIM_GATE /
+          FLASHRNN_FORWARD_WARP_LOOPING_COUNT_GATE);
+    printf("=========================================\n");
+    printf("The specified forward RECURRENT_TILING_COUNT_GATE should be: %d\n",
+            recurrent_tiling_count_gate);
+    printf("Values: FRTCG: %d, FRTCH: %d, FWLCG: %d, FBTCB: %d, FWTCH: %d, FWTDH: %d\n",
+            FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_GATE,
+            FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_HIDDEN,
+            FLASHRNN_FORWARD_WARP_LOOPING_COUNT_GATE,
+            FLASHRNN_FORWARD_BLOCK_TILING_COUNT_BATCH,
+            FLASHRNN_FORWARD_WARP_TILING_COUNT_HIDDEN,
+            FLASHRNN_FORWARD_WARP_TILING_DIM_HIDDEN);
+#endif
+#ifdef DEBUG
+  printf("Shared Memory SizeAA: %d (= %d (= %d * %d) + %d))\n",
          sharedMemorySize, sharedMemorySizeR,
          FLASHRNN_NUM_GATES_R * head_dim / recurrent_tiling_count_gate,
          head_dim_per_block, sharedMemorySizeMatmul);
@@ -1215,13 +1144,13 @@ int ForwardPass::Run(
     fprintf(stderr, "Error after forward kernel launch: %s\n",
             cudaGetErrorString(err));
     fprintf(stderr,
-            "Values: RTCG: %d, RTCH: %d, WTCG: %d, BCB: "
-            "%d, WTCH: %d\n",
+            "Values: FRTCG: %d, FRTCH: %d, FWLCG: %d, FBTCB: %d, FWTCH: %d, FWTDH: %d\n",
             FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_GATE,
             FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_HIDDEN,
             FLASHRNN_FORWARD_WARP_LOOPING_COUNT_GATE,
             FLASHRNN_FORWARD_BLOCK_TILING_COUNT_BATCH,
-            FLASHRNN_FORWARD_WARP_TILING_COUNT_HIDDEN);
+            FLASHRNN_FORWARD_WARP_TILING_COUNT_HIDDEN,
+            FLASHRNN_FORWARD_WARP_TILING_DIM_HIDDEN);
     cudaOccupancyMaxActiveBlocksPerMultiprocessor2(blockDim, sharedMemorySize,
                                                    (void *)kernel);
     cudaOccupancyMaxActiveBlocksPerMultiprocessor(
