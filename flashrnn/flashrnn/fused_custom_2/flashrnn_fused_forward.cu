@@ -137,6 +137,24 @@ using namespace nvcuda;
 
 #endif
 
+#undef FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_GATE
+#define FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_GATE 64
+
+#undef FLASHRNN_FORWARD_WARP_RECURRENT_CACHED_HIDDEN
+#define FLASHRNN_FORWARD_WARP_RECURRENT_CACHED_HIDDEN 64
+
+// #undef FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_HIDDEN
+// #define FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_HIDDEN 2
+
+// #undef FLASHRNN_FORWARD_WARP_TILING_COUNT_HIDDEN  
+// #define FLASHRNN_FORWARD_WARP_TILING_COUNT_HIDDEN 4
+
+// #undef FLASHRNN_FORWARD_WARP_LOOPING_COUNT_GATE
+// #define FLASHRNN_FORWARD_WARP_LOOPING_COUNT_GATE 2
+
+// #undef FLASHRNN_FORWARD_WARP_TILING_DIM_BATCH
+// #define FLASHRNN_FORWARD_WARP_TILING_DIM_BATCH 16
+
 #define FRTCH FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_HIDDEN
 #define FRTCG FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_GATE
 #define FBTCB FLASHRNN_FORWARD_BLOCK_TILING_COUNT_BATCH
@@ -1127,11 +1145,79 @@ int ForwardPass::Run(
   const uint sharedMemorySize = sharedMemorySizeR + sharedMemorySizeMatmul;
 
 #ifdef DEBUG
-  printf("TEST ... Shared Memory Size: %d (= %d (= %d * %d) + "
+  printf("Shared Memory Size: %d (= %d (= %d * %d) + "
          "%d))\n",
          sharedMemorySize, sharedMemorySizeR,
          FLASHRNN_NUM_GATES_R * head_dim / recurrent_tiling_count_gate,
          head_dim_per_block, sharedMemorySizeMatmul);
+#endif
+
+#ifdef DEBUG
+    printf("===== FlashRNN Tiling Configuration =====\n");
+
+    cudaDeviceProp prop;
+  cudaGetDeviceProperties(&prop, 0); // 0 = device id
+  printf("Shared memory per block: %zu bytes\n", prop.sharedMemPerBlock);
+  printf("Shared memory per multiprocessor: %zu bytes\n", prop.sharedMemPerMultiprocessor);
+
+    printf("Grid Dim: (%d, %d, %d)\n", gridDim.x, gridDim.y, gridDim.z);
+    printf("Block Dim: (%d, %d, %d)\n", blockDim.x, blockDim.y, blockDim.z);
+
+    printf("FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_HIDDEN = %d\n",
+           FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_HIDDEN);
+
+    printf("FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_GATE = %d\n",
+           FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_GATE);
+
+    printf("FLASHRNN_FORWARD_BLOCK_TILING_COUNT_BATCH = %d\n",
+           FLASHRNN_FORWARD_BLOCK_TILING_COUNT_BATCH);
+
+    printf("FLASHRNN_FORWARD_WARP_TILING_COUNT_BATCH = %d\n",
+           FLASHRNN_FORWARD_WARP_TILING_COUNT_BATCH);
+
+    printf("FLASHRNN_FORWARD_WARP_LOOPING_COUNT_BATCH = %d\n",
+           FLASHRNN_FORWARD_WARP_LOOPING_COUNT_BATCH);
+
+    printf("FLASHRNN_FORWARD_WARP_LOOPING_COUNT_GATE = %d\n",
+           FLASHRNN_FORWARD_WARP_LOOPING_COUNT_GATE);
+
+    printf("FLASHRNN_FORWARD_WARP_TILING_COUNT_HIDDEN = %d\n",
+           FLASHRNN_FORWARD_WARP_TILING_COUNT_HIDDEN);
+
+    printf("FLASHRNN_FORWARD_WARP_RECURRENT_CACHED_HIDDEN = %d\n",
+           FLASHRNN_FORWARD_WARP_RECURRENT_CACHED_HIDDEN);
+
+    printf("FLASHRNN_FORWARD_MULTIHEAD_TILING_COUNT = %d\n",
+           FLASHRNN_FORWARD_MULTIHEAD_TILING_COUNT);
+
+    printf("FLASHRNN_FORWARD_SHARED_MEMORY_PADDING = %d\n",
+           FLASHRNN_FORWARD_SHARED_MEMORY_PADDING);
+
+    printf("FLASHRNN_HIDDEN_SIZE = %d\n",
+           FLASHRNN_HIDDEN_SIZE);
+
+    printf("FLASHRNN_NUM_HEADS = %d\n",
+           FLASHRNN_NUM_HEADS);
+
+    printf("FLASHRNN_FORWARD_WARP_TILING_DIM_BATCH = %d\n",
+           FLASHRNN_FORWARD_WARP_TILING_DIM_BATCH);
+
+    printf("FLASHRNN_FORWARD_WARP_TILING_DIM_GATE = %d\n",
+           FLASHRNN_FORWARD_WARP_TILING_DIM_GATE);
+
+    printf("min = %d\n",
+           FLASHRNN_NUM_GATES_R * head_dim / FLASHRNN_FORWARD_WARP_TILING_DIM_GATE /
+          FLASHRNN_FORWARD_WARP_LOOPING_COUNT_GATE);
+    printf("=========================================\n");
+    printf("The specified forward RECURRENT_TILING_COUNT_GATE should be: %d\n",
+            recurrent_tiling_count_gate);
+    printf("Values: FRTCG: %d, FRTCH: %d, FWLCG: %d, FBTCB: %d, FWTCH: %d, FWTDH: %d\n",
+            FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_GATE,
+            FLASHRNN_FORWARD_RECURRENT_TILING_COUNT_HIDDEN,
+            FLASHRNN_FORWARD_WARP_LOOPING_COUNT_GATE,
+            FLASHRNN_FORWARD_BLOCK_TILING_COUNT_BATCH,
+            FLASHRNN_FORWARD_WARP_TILING_COUNT_HIDDEN,
+            FLASHRNN_FORWARD_WARP_TILING_DIM_HIDDEN);
 #endif
   int maxActiveBlocks;
 
